@@ -44,7 +44,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends build-essential git \
-            libgtk2.0-dev libipc-run3-perl libtest-base-perl libtest-longstring-perl \
+            libgtk2.0-dev libipc-run3-perl libmpc-dev libtest-base-perl libtest-longstring-perl \
             pkg-config valgrind
           git clone --depth=1 https://github.com/openresty/luajit2-test-suite.git
 
@@ -52,11 +52,16 @@ jobs:
         env:
           ARCH_FLAGS: ${{ matrix.platform.flags }}
           MODE_FLAGS: ${{ matrix.mode.flags }}
+          VALGRIND_FLAG: ${{ matrix.mode.valgrind }}
         run: |
           prefix="$RUNNER_TEMP/luajit"
           make -j"$(nproc)" CCDEBUG=-g Q= PREFIX="$prefix" CC=gcc             XCFLAGS="-DLUA_USE_APICHECK -DLUA_USE_ASSERT -DLUAJIT_NUMMODE=2 -O1 $ARCH_FLAGS $MODE_FLAGS"
           make install PREFIX="$prefix"
-          "$prefix/bin/luajit" -v
+          if [[ "$VALGRIND_FLAG" == '-v' ]]; then
+            valgrind -q "$prefix/bin/luajit" -v
+          else
+            "$prefix/bin/luajit" -v
+          fi
 
       - name: Run repository tests
         if: matrix.platform.arch == 'x64'
@@ -67,10 +72,14 @@ jobs:
       - name: Run LuaJIT test suite
         env:
           VALGRIND_FLAG: ${{ matrix.mode.valgrind }}
+          MODE_FLAGS: ${{ matrix.mode.flags }}
         working-directory: luajit2-test-suite
         run: |
           args=(-j 1)
           if [[ "$VALGRIND_FLAG" == '-v' ]]; then
             args+=(-v)
+          fi
+          if [[ "$MODE_FLAGS" == *LUAJIT_ENABLE_LUA52COMPAT* ]]; then
+            export LUA52=1
           fi
           ./run-tests "${args[@]}" "$RUNNER_TEMP/luajit"
