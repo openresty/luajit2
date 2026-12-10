@@ -1,0 +1,76 @@
+name: Build and test
+
+on:
+  push:
+    branches: [v2.1-agentzh]
+  pull_request:
+    branches: [v2.1-agentzh]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.platform.arch }} / ${{ matrix.mode.name }}
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - {arch: x64, runner: ubuntu-22.04, flags: -msse4.2}
+          - {arch: arm64, runner: ubuntu-22.04-arm, flags: ''}
+        mode:
+          - {name: default, flags: '', valgrind: ''}
+          - {name: Lua 5.2, flags: -DLUAJIT_ENABLE_LUA52COMPAT, valgrind: ''}
+          - name: Lua 5.2 with Valgrind
+            flags: -DLUAJIT_ENABLE_LUA52COMPAT -DLUAJIT_USE_VALGRIND -DLUAJIT_USE_SYSMALLOC
+            valgrind: '-v'
+          - name: Lua 5.2 without GC64
+            flags: -DLUAJIT_ENABLE_LUA52COMPAT -DLUAJIT_DISABLE_GC64
+            valgrind: ''
+        exclude:
+          - platform: {arch: arm64, runner: ubuntu-22.04-arm, flags: ''}
+            mode: {name: Lua 5.2 without GC64, flags: -DLUAJIT_ENABLE_LUA52COMPAT -DLUAJIT_DISABLE_GC64, valgrind: ''}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential git \
+            libgtk2.0-dev libipc-run3-perl libtest-base-perl libtest-longstring-perl \
+            pkg-config valgrind
+          git clone --depth=1 https://github.com/openresty/luajit2-test-suite.git
+
+      - name: Build LuaJIT
+        env:
+          ARCH_FLAGS: ${{ matrix.platform.flags }}
+          MODE_FLAGS: ${{ matrix.mode.flags }}
+        run: |
+          prefix="$RUNNER_TEMP/luajit"
+          make -j"$(nproc)" CCDEBUG=-g Q= PREFIX="$prefix" CC=gcc             XCFLAGS="-DLUA_USE_APICHECK -DLUA_USE_ASSERT -DLUAJIT_NUMMODE=2 -O1 $ARCH_FLAGS $MODE_FLAGS"
+          make install PREFIX="$prefix"
+          "$prefix/bin/luajit" -v
+
+      - name: Run repository tests
+        if: matrix.platform.arch == 'x64'
+        run: |
+          export PATH="$RUNNER_TEMP/luajit/bin:$PATH"
+          prove -I. t
+
+      - name: Run LuaJIT test suite
+        env:
+          VALGRIND_FLAG: ${{ matrix.mode.valgrind }}
+        working-directory: luajit2-test-suite
+        run: |
+          args=(-j 1)
+          if [[ "$VALGRIND_FLAG" == '-v' ]]; then
+            args+=(-v)
+          fi
+          ./run-tests "${args[@]}" "$RUNNER_TEMP/luajit"
